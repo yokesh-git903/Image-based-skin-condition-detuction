@@ -1,0 +1,138 @@
+import streamlit as st
+import numpy as np
+import cv2
+import tensorflow as tf
+from PIL import Image
+import io
+import os
+ 
+# ──────────────────────────────────────────
+# Page config
+# ──────────────────────────────────────────
+st.set_page_config(
+    page_title="Skin Condition Detector",
+    page_icon="🔬",
+    layout="centered",
+)
+ 
+# ──────────────────────────────────────────
+# Constants
+# ──────────────────────────────────────────
+CLASS_NAMES = ["acne", "pigmentation", "redness", "lesion", "normal"]
+IMG_SIZE = (224, 224)
+ 
+SEVERITY_MAP = {
+    "normal":       {"thresholds": [(0.0, "None")],    "color": "green"},
+    "acne":         {"thresholds": [(0.85, "Severe"), (0.60, "Moderate"), (0.0, "Mild")], "color": "orange"},
+    "pigmentation": {"thresholds": [(0.80, "Severe"), (0.55, "Moderate"), (0.0, "Mild")], "color": "orange"},
+    "redness":      {"thresholds": [(0.75, "Severe"), (0.50, "Moderate"), (0.0, "Mild")], "color": "red"},
+    "lesion":       {"thresholds": [(0.70, "Severe"), (0.45, "Moderate"), (0.0, "Mild")], "color": "red"},
+}
+ 
+RECOMMENDATIONS = {
+    "None":     ("✅ Healthy", "Skin appears healthy. Continue regular skincare routine."),
+    "Mild":     ("🟡 Mild", "Use gentle cleansers and moisturizers. Monitor for changes over 2–4 weeks."),
+    "Moderate": ("🟠 Moderate", "Consider consulting a dermatologist within 2–4 weeks."),
+    "Severe":   ("🔴 Severe", "Seek a dermatological consultation as soon as possible."),
+}
+ 
+ 
+# ──────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────
+@st.cache_resource
+def load_model(model_path: str):
+    return tf.keras.models.load_model(model_path)
+ 
+ 
+def preprocess(pil_image: Image.Image) -> np.ndarray:
+    img = np.array(pil_image.convert("RGB"))
+    img = cv2.resize(img, IMG_SIZE, interpolation=cv2.INTER_AREA)
+    img = cv2.GaussianBlur(img, (3, 3), 0)
+ 
+    # CLAHE enhancement
+    img_lab = cv2.cvtColor(img, cv2.COLOR_RGB2LAB)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    img_lab[:, :, 0] = clahe.apply(img_lab[:, :, 0])
+    img = cv2.cvtColor(img_lab, cv2.COLOR_LAB2RGB)
+ 
+    img = img.astype(np.float32) / 255.0
+    return np.expand_dims(img, axis=0)
+ 
+ 
+def classify_severity(condition: str, confidence: float) -> str:
+    thresholds = SEVERITY_MAP.get(condition, {}).get("thresholds", [(0.0, "Mild")])
+    for min_conf, label in thresholds:
+        if confidence >= min_conf:
+            return label
+    return "Mild"
+ 
+ 
+# ──────────────────────────────────────────
+# UI
+# ──────────────────────────────────────────
+st.title("🔬 Skin Condition Detection System")
+st.markdown(
+    "Upload a skin image to detect conditions such as **acne, pigmentation, "
+    "redness, and lesions** using a CNN-based deep learning model."
+)
+st.divider()
+ 
+# Model path input
+model_path = st.sidebar.text_input(
+    "Model path",
+    value="models/mobilenetv2_skin_final.keras",
+    help="Path to the trained .keras model file"
+)
+ 
+# Upload
+uploaded = st.file_uploader(
+    "Upload a skin image",
+    type=["jpg", "jpeg", "png", "webp"],
+    help="Supported formats: JPG, PNG, WebP"
+)
+ 
+if uploaded:
+    pil_image = Image.open(uploaded)
+    col1, col2 = st.columns(2)
+ 
+    with col1:
+        st.subheader("Input Image")
+        st.image(pil_image, use_container_width=True)
+ 
+    if not os.path.exists(model_path):
+        st.warning(
+            f"⚠️ Model not found at `{model_path}`. "
+            "Train the model first using `python src/train.py`."
+        )
+    else:
+        with st.spinner("Analysing image..."):
+            model = load_model(model_path)
+            img_array = preprocess(pil_image)
+            preds = model.predict(img_array, verbose=0)[0]
+ 
+        idx = int(np.argmax(preds))
+        condition = CLASS_NAMES[idx]
+        confidence = float(preds[idx])
+        severity = classify_severity(condition, confidence)
+        sev_label, recommendation = RECOMMENDATIONS[severity]
+ 
+        with col2:
+            st.subheader("Results")
+            st.metric("Condition", condition.capitalize())
+            st.metric("Confidence", f"{confidence:.1%}")
+            st.metric("Severity", sev_label)
+ 
+        st.divider()
+        st.subheader("📋 Recommendation")
+        st.info(recommendation)
+ 
+        # Probability chart
+        st.subheader("Prediction Probabilities")
+        prob_dict = {CLASS_NAMES[i].capitalize(): float(preds[i])
+                     for i in range(len(CLASS_NAMES))}
+        st.bar_chart(prob_dict)
+ 
+        st.caption(
+            
+        )
